@@ -1,0 +1,8 @@
+fastapi
+python-dotenv
+openpyxl
+uvicorn[standard]
+python-multipart
+httpx
+google-genai
+anthropic

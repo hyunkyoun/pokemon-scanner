@@ -1,0 +1,20 @@
+# Python
+backend/.venv/
+__pycache__/
+*.pyc
+
+# Node
+frontend/node_modules/
+frontend/dist/
+
+# Secrets — never commit the API key
+.env
+
+# Local data (inventory DB, cached scans, uploaded images)
+data/
+
+# Eval outputs (labels + images ARE committed; results are regenerable)
+eval/results/
+
+# Local tooling
+.claude/
