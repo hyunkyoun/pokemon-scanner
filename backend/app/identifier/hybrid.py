@@ -25,11 +25,21 @@ class HybridCardIdentifier(CardIdentifier):
 
     def identify(self, image_bytes: bytes, mime_type: str) -> VisionExtraction:
         extraction = self._ocr.identify(image_bytes, mime_type)
-        # A readable name is enough to proceed: catalog narrowing tolerates
-        # missing fields. No name means OCR failed — hand over to vision.
-        if extraction.name:
+        # A catalog-validated name is enough to proceed: narrowing tolerates
+        # missing fields. No name, or a name the catalog has never heard of
+        # (a garbled read like "Pikacht"), means OCR failed — hand to vision.
+        if extraction.name and self._name_exists(extraction.name):
             return extraction
         return self._vision().identify(image_bytes, mime_type)
+
+    @staticmethod
+    def _name_exists(name: str) -> bool:
+        from .. import catalog
+
+        try:
+            return bool(catalog.search_cards(name))
+        except catalog.CatalogError:
+            return True  # catalog down: let the normal path surface the error
 
     def pick_print(
         self,

@@ -34,7 +34,12 @@ class Line:
 # Fraction of card height scanned for the name / collector line.
 TOP_STRIP = 0.16
 BOTTOM_STRIP = 0.12
-UPSCALE = 2.0  # collector-line text is ~2mm; upscaling helps OCR a lot
+UPSCALE = 3.0  # collector-line text is ~2mm; upscaling helps OCR a lot
+# RapidOCR's text DETECTOR downscales its input to this side length before
+# looking for text boxes. The default (736) silently threw away our strip
+# upscaling and made it miss the tiny set-code print entirely; raise it so
+# the upscaled strip actually reaches the detector at full resolution.
+DET_SIDE_LIMIT = 2560
 MIN_NAME_SCORE = 0.65
 # Numbers on holo/foil backgrounds OCR with lower confidence; a misread
 # here degrades to broader narrowing rather than a wrong answer.
@@ -77,7 +82,13 @@ class OcrCardIdentifier(CardIdentifier):
                     "OCR provider needs the rapidocr-onnxruntime package "
                     "(pip install rapidocr-onnxruntime)."
                 ) from e
-            self._engine = RapidOCR()
+            # det_model_path=None works around the library's kwargs updater,
+            # which requires the key to be present when any det_* is passed.
+            self._engine = RapidOCR(
+                det_model_path=None,
+                det_limit_side_len=DET_SIDE_LIMIT,
+                det_limit_type="max",
+            )
         result, _ = self._engine(img)
         out = []
         for box, text, score in result or []:
@@ -155,7 +166,9 @@ class OcrCardIdentifier(CardIdentifier):
                 continue
             cleaned = re.sub(r"\s*(HP\s*)?\d+\s*$", "", line.text).strip()  # "Pikachu 60" -> "Pikachu"
             cleaned = re.sub(r"^\W+|\W+$", "", cleaned)
-            if len(cleaned) < 3 or cleaned.isdigit():
+            # No card name starts with a digit — rejects HP misreads
+            # ("120HPW") that survive the trailing-digit strip.
+            if len(cleaned) < 3 or cleaned[0].isdigit():
                 continue
             cleaned = RANK_SUFFIX_RE.sub(r" \1", cleaned)
             candidates.append((line.height, cleaned))
@@ -181,6 +194,11 @@ class OcrCardIdentifier(CardIdentifier):
                 number, total = m.group(1), m.group(2)
                 number_x, number_y = line.cx, line.cy
                 number_prefix = line.text[: m.start()]
+                # Printed set totals are never zero-padded, so a 3-digit
+                # total starting with "0" is a misread "1" ("065" -> "165");
+                # every 3-digit English set total starts with 1.
+                if len(total) == 3 and total.startswith("0"):
+                    total = "1" + total[1:]
             elif number is None:
                 p = PROMO_RE.search(line.text)
                 if p:
