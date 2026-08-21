@@ -9,10 +9,17 @@ existing backend. Nothing in this document changes the Windows-side code.
 
 ```
 Ray-Ban Meta Gen 1 ──Bluetooth──▶ iPhone (CardScanner app, DAT SDK)
-                                     │  POST /api/scan (JPEG bytes)
+                                     │  POST /api/scan (one card)
+                                     │  POST /api/scan_batch (a spread of cards)
                                      ▼
                      Windows PC ── FastAPI backend (identify + price + inventory)
 ```
+
+The backend detects/crops each card in a photo itself (OpenCV) and, in the
+default `hybrid` mode, identifies modern cards deterministically with local
+OCR — the phone app just needs to send a sharp photo. Use `/api/scan` when
+the frame contains one card, `/api/scan_batch` for a table spread; the batch
+response lists each detected card (or a per-card error) in reading order.
 
 ## Confirmed facts (from Meta's official docs, 2026-07-05)
 

@@ -1,6 +1,6 @@
 image,expected_id,name,set_name,card_number,notes
 charizard_ex_151.jpg,sv03.5-199,Charizard ex,151,199,user photo
 pikachu_151.jpg,sv03.5-173,Pikachu,151,173,user photo
-charizard_classic_cel25.jpg,cel25-4A,Charizard,Celebrations,4A,user photo; stamped reprint showing original 4/102
+charizard_classic_cel25.jpg,cel25cc-CC002,Charizard,Celebrations Classic Collection,CC002,user photo; stamped reprint showing original 4/102 (TCGdex migrated cel25-4A to cel25cc-CC002)
 charizard_base1.webp,base1-4,Charizard,Base Set,4,TCGdex scan; original print - must NOT resolve to the stamped reprint
 pikachu_base1.webp,base1-58,Pikachu,Base Set,58,TCGdex scan; heavily reprinted name

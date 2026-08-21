@@ -1,9 +1,10 @@
-"""Feed one local card image to the vision identifier and print what it read.
+"""Feed one local card image to the identifier and print what it read.
 
 Usage (from backend/, venv active or via .venv\\Scripts\\python.exe):
     python scripts/identify_one.py path\\to\\card.jpg [provider]
 
-Uses the configured IDENTIFIER_PROVIDER (claude|gemini) unless overridden.
+Uses the configured IDENTIFIER_PROVIDER (hybrid|ocr|claude|gemini) unless
+overridden. "ocr" needs no API key — handy for testing camera photos.
 """
 
 import sys
@@ -41,6 +42,7 @@ def main() -> int:
     print(f"  set_name    : {result.set_name}")
     print(f"  card_number : {result.card_number}")
     print(f"  set_total   : {result.set_total}")
+    print(f"  set_code    : {result.set_code}")
     print(f"  stamps      : {result.stamps}")
     print(f"  confidence  : {result.confidence}")
     print(f"  description : {result.description}")

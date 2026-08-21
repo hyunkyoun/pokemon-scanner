@@ -1,35 +1,45 @@
 # Pokemon Card Scanner
 
-Personal tool: upload a photo of a Pokemon card, identify the exact print with
-a vision model (Claude or Gemini) + the TCGdex catalog, attach a market price,
-and keep everything in a local SQLite inventory with a filterable web UI.
+Personal tool: upload a photo of a Pokemon card (or a whole spread of them),
+identify the exact print with local OCR + the TCGdex catalog — falling back
+to a vision model (Claude or Gemini) only when text alone can't decide —
+attach a market price, and keep everything in a local SQLite inventory with
+a filterable web UI.
 
 ## Setup
 
-### 1. Vision provider API key (required for scanning)
+### 1. Identifier provider
 
-The scanner supports two vision providers behind the same interface, selected
-with `IDENTIFIER_PROVIDER` in `.env`:
+`IDENTIFIER_PROVIDER` in `.env` selects how cards are identified:
 
-- **`claude`** (default) — Anthropic API, pay-as-you-go (no free tier; fund a
-  key at [console.anthropic.com](https://console.anthropic.com)). Default
-  model is `claude-haiku-4-5` (≈$0.003–0.015 per new scan); set
+- **`hybrid`** (default) — local OCR first, vision fallback. Modern cards
+  (Scarlet & Violet era, 2023+) print a set code ("SVI", "MEW") that
+  resolves deterministically for $0 and ~2s; the vision provider is only
+  called when OCR can't read a name or several prints need telling apart
+  by artwork/stamps. Needs a vision key only for those fallback cases.
+- **`ocr`** — deterministic only, **no API key needed**. Ambiguous prints
+  (e.g. a stamped anniversary reprint vs. the original) come back flagged
+  `low` confidence instead of resolved.
+- **`claude`** — Anthropic API for everything, pay-as-you-go (no free tier;
+  fund a key at [console.anthropic.com](https://console.anthropic.com)).
+  Default model is `claude-haiku-4-5` (≈$0.003–0.015 per new scan); set
   `CLAUDE_MODEL=claude-sonnet-5` for the stronger, ~3× pricier model.
 - **`gemini`** — Google AI Studio free tier
   ([key here](https://aistudio.google.com/apikey)), `gemini-2.5-flash` by
   default. Free but rate-limited; 429/503 errors surface in the UI — retry.
 
-Put the key(s) in a `.env` file in the project root:
+Put any keys in a `.env` file in the project root:
 
 ```
-IDENTIFIER_PROVIDER=claude
+IDENTIFIER_PROVIDER=hybrid
+OCR_FALLBACK_PROVIDER=claude  # which vision provider hybrid falls back to
 ANTHROPIC_API_KEY=sk-ant-...
-GEMINI_API_KEY=...            # only needed if you switch back to gemini
+GEMINI_API_KEY=...            # only needed for the gemini provider/fallback
 ```
 
 (Real environment variables also work and take precedence over `.env`.) The
 `.env` file is gitignored — keys are never committed. Repeat scans of the
-same image hit the local cache and cost nothing on either provider.
+same image hit the local cache and cost nothing on any provider.
 
 ### 2. Backend (Python 3.12+)
 
@@ -93,11 +103,16 @@ Delete `data/` to reset everything.
 1. The image's SHA-256 is checked against the cache — a repeat image makes
    **zero** API calls (only the price is re-fetched if older than 7 days;
    identity never goes stale).
-2. On a miss, Gemini extracts name / collector number / set total from the
-   photo.
-3. TCGdex (keyless, free) is searched by name; candidates are narrowed by
-   collector number and set size. If several prints remain, Gemini picks the
-   match from candidate reference images.
+2. On a miss, the identifier extracts name / collector number / set total —
+   local OCR in `hybrid`/`ocr` mode (the photo is auto-detected, deskewed,
+   and cropped to the card first), or the vision model in `claude`/`gemini`
+   mode.
+3. If a printed set code was read (modern cards), set code + number resolve
+   to the exact print directly — done, deterministically. Otherwise TCGdex
+   (keyless, free) is searched by name and candidates are narrowed by
+   collector number and set size. If several prints remain, the vision
+   provider picks the match from candidate reference images (in pure `ocr`
+   mode this degrades to the first candidate, flagged `low`).
 4. The result (with TCGPlayer/Cardmarket price when available) is written to
    the inventory and the cache.
 
@@ -108,6 +123,26 @@ Scanning another copy of a card you already own bumps that row's **Qty**
 instead of adding a duplicate row (cards are deduplicated by their exact
 catalog print id). The **−** button next to a Qty above 1 removes one copy;
 the **×** at the end of the row deletes the card entirely (with confirmation).
+
+## Scanning a spread of cards at once
+
+`POST /api/scan_batch` takes one photo containing any number of laid-out
+cards, finds each card with OpenCV (local, free), crops and deskews it, and
+resolves all crops concurrently:
+
+```
+curl -F "file=@spread.jpg" http://127.0.0.1:8000/api/scan_batch
+```
+
+Response: `{"detected": N, "cards": [...]}` in reading order — each entry is
+either a scanned inventory row or an `{"error", "status"}` object for a crop
+that couldn't be identified (one unreadable card never fails the batch).
+Two crops of the same print in one photo become a single row with Qty 2.
+`BATCH_CONCURRENCY` (default 4) bounds how many crops resolve in parallel.
+
+The per-card resolution of the source photo is what limits OCR here: the
+collector number needs roughly 15+ pixels of text height to read. Fewer
+cards per photo → better numbers → more deterministic (free) resolutions.
 
 ## Exporting the inventory
 
@@ -137,18 +172,31 @@ Cardmarket fallbacks are EUR.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `IDENTIFIER_PROVIDER` | `claude` | Vision provider: `claude` or `gemini` |
+| `IDENTIFIER_PROVIDER` | `hybrid` | `hybrid`, `ocr`, `claude`, or `gemini` |
+| `OCR_FALLBACK_PROVIDER` | `claude` | Vision provider `hybrid` falls back to (`claude` or `gemini`) |
 | `ANTHROPIC_API_KEY` | *(required for claude)* | Anthropic Console key, pay-as-you-go |
 | `CLAUDE_MODEL` | `claude-haiku-4-5` | Claude model (`claude-sonnet-5` for the stronger one) |
 | `GEMINI_API_KEY` | *(required for gemini)* | Google AI Studio key, free tier |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model (keep to a free Flash tier) |
 | `PRICE_STALE_DAYS` | `7` | Cached prices older than this are re-fetched |
+| `BATCH_CONCURRENCY` | `4` | Cards resolved in parallel by `/api/scan_batch` |
 | `SCANNER_DATA_DIR` | `<repo>/data` | Where the DB and images live |
 
-The eval harness A/Bs providers and models directly:
+The eval harness A/Bs providers and models directly (`ocr` needs no key):
 
 ```powershell
+.venv\Scripts\python scripts\run_eval.py --provider ocr --sleep 0.5                 # free, deterministic
 .venv\Scripts\python scripts\run_eval.py --provider claude                          # haiku
 .venv\Scripts\python scripts\run_eval.py --provider claude --model claude-sonnet-5  # sonnet
 .venv\Scripts\python scripts\run_eval.py --provider gemini
+.venv\Scripts\python scripts\run_eval.py --provider hybrid                          # OCR + fallback
+.venv\Scripts\python scripts\run_eval.py --provider ocr --degrade 0.4 --sleep 0.5   # at 40% resolution
 ```
+
+`--degrade SCALE` downscales every image before identifying — a canary for
+OCR resolution robustness. What matters is the resulting absolute size per
+card: the collector line reads down to roughly 290×400 px, the name down to
+~180×250. Below the number floor, OCR results degrade to `low`/error rather
+than silently guessing wrong with `high` — verify that stays true when
+touching the OCR heuristics (measured at `--degrade 0.4`: 1/4 correct, all
+failures flagged `low` or 422, the 719×1000 source still resolving `high`).

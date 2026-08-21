@@ -54,6 +54,29 @@ def get_card(card_id: str) -> dict:
     return _get_json(f"{API}/cards/{card_id}")
 
 
+_abbreviation_cache: dict[str, str | None] = {}
+
+
+def set_id_for_abbreviation(code: str) -> str | None:
+    """Resolve a printed set abbreviation ("SVI") to a TCGdex set id
+    ("sv01"). Modern cards (Scarlet & Violet era on) print these; TCGdex
+    filters server-side on abbreviation.official."""
+    code = code.strip().upper()
+    if code not in _abbreviation_cache:
+        matches = _get_json(f"{API}/sets", params={"abbreviation.official": code})
+        _abbreviation_cache[code] = matches[0]["id"] if len(matches) == 1 else None
+    return _abbreviation_cache[code]
+
+
+def card_by_set_number(set_id: str, local_id: str) -> dict | None:
+    """Exact card detail from set id + collector number, or None if that
+    number doesn't exist in the set (e.g. a misread digit)."""
+    try:
+        return _get_json(f"{API}/sets/{set_id}/{local_id.lstrip('0') or '0'}")
+    except CatalogError:
+        return None
+
+
 def set_id_of(brief: dict) -> str:
     return brief["id"].rsplit("-", 1)[0]
 
@@ -72,10 +95,10 @@ def _norm_number(s: str) -> str:
     return s.lstrip("0") or "0"
 
 
-# TCGdex appends a letter to localId ("4A") when a reprint keeps its original
-# printed number (e.g. Celebrations Classic Collection shows "4/102"). For
-# such cards the printed number is the numeric prefix, and the printed total
-# refers to the ORIGINAL set, so comparing it to this set's count is invalid.
+# Some variant cards get a letter suffix on localId ("54a") while showing
+# the base collector number ("54/122") — the printed number is the numeric
+# prefix, and the printed total may refer to a different card pool, so the
+# set-count comparison is invalid for them.
 _REPRINT_SUFFIX = re.compile(r"^(\d+)[a-z]+$")
 
 
@@ -86,6 +109,15 @@ def _display_number(local_id: str) -> str:
 
 def is_reprint_numbered(local_id: str) -> bool:
     return _REPRINT_SUFFIX.match(local_id.strip().casefold()) is not None
+
+
+def is_stamped_reissue(brief: dict) -> bool:
+    """Celebrations Classic Collection reprints: cataloged as their own set
+    (localId "CC002") but PRINTED with the original card's number ("4/102"),
+    distinguishable in the photo only by the gold anniversary stamp. TCGdex
+    used to encode these as "4A" in cel25 (the old is_reprint_numbered
+    scheme); since the migration to a dedicated set, the set is the key."""
+    return "classic collection" in (set_info_of(brief).get("name") or "").casefold()
 
 
 def narrow_candidates(
@@ -106,11 +138,19 @@ def narrow_candidates(
     if name:
         out = apply(out, lambda b: b["name"].casefold() == name.casefold())
     if card_number:
-        out = apply(out, lambda b: _display_number(b["localId"]) == _norm_number(card_number))
+        # Stamped reissues keep their ORIGINAL printed number, which is not
+        # recoverable from their localId — never let the number filter drop
+        # them, or the original print wins unchallenged.
+        out = apply(
+            out,
+            lambda b: _display_number(b["localId"]) == _norm_number(card_number)
+            or is_stamped_reissue(b),
+        )
     if set_total:
         out = apply(
             out,
             lambda b: is_reprint_numbered(b["localId"])
+            or is_stamped_reissue(b)
             or str(set_info_of(b).get("official")) == _norm_number(set_total),
         )
     if set_name:

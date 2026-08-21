@@ -15,8 +15,11 @@ DATA_DIR = Path(os.environ.get("SCANNER_DATA_DIR", PROJECT_ROOT / "data"))
 DB_PATH = DATA_DIR / "scanner.db"
 IMAGES_DIR = DATA_DIR / "images"
 
-# Which vision provider the app uses: "claude" or "gemini".
-IDENTIFIER_PROVIDER = os.environ.get("IDENTIFIER_PROVIDER", "claude")
+# Which identifier the app uses: "hybrid" (OCR first, vision fallback),
+# "ocr" (deterministic only, no API key), "claude", or "gemini".
+IDENTIFIER_PROVIDER = os.environ.get("IDENTIFIER_PROVIDER", "hybrid")
+# Vision provider the hybrid identifier falls back to: "claude" or "gemini".
+OCR_FALLBACK_PROVIDER = os.environ.get("OCR_FALLBACK_PROVIDER", "claude")
 
 GEMINI_API_KEY_ENV = "GEMINI_API_KEY"
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
@@ -31,6 +34,10 @@ PRICE_STALE_DAYS = int(os.environ.get("PRICE_STALE_DAYS", "7"))
 
 # Max candidate prints to send back to the vision model for disambiguation.
 MAX_VISUAL_CANDIDATES = 6
+
+# How many cards a batch scan resolves at once. Bounded mainly by vision
+# API rate limits; the catalog and OCR could go wider.
+BATCH_CONCURRENCY = int(os.environ.get("BATCH_CONCURRENCY", "4"))
 
 
 def ensure_dirs() -> None:

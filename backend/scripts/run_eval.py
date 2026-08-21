@@ -56,7 +56,7 @@ class CountingIdentifier(CardIdentifier):
         return self.inner.pick_print(image_bytes, mime_type, candidates, hint)
 
 
-PROVIDERS = ("claude", "gemini")
+PROVIDERS = ("claude", "gemini", "ocr", "hybrid")
 
 # HTTP statuses worth retrying: rate limit, and upstream 5xx (transient
 # Gemini "high demand" errors surface as 502 here). Free-tier RPM windows
@@ -73,9 +73,28 @@ def load_labels(labels_path: Path) -> list[dict]:
     return rows
 
 
-def run_one(image_path: Path, identifier: CardIdentifier) -> tuple[dict | None, str | None, float]:
+def degrade(data: bytes, scale: float) -> bytes:
+    """Downscale an image to simulate a lower-resolution camera (e.g. a
+    small card in a glasses photo). JPEG re-encode matches what a real
+    capture pipeline produces."""
+    import cv2
+    import numpy as np
+
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        return data
+    small = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    return buf.tobytes() if ok else data
+
+
+def run_one(
+    image_path: Path, identifier: CardIdentifier, scale: float | None = None
+) -> tuple[dict | None, str | None, float]:
     """Returns (payload, error, seconds). Retries transient failures."""
     data = image_path.read_bytes()
+    if scale is not None:
+        data = degrade(data, scale)
     mime = sniff_mime(data)
     for attempt in range(1, MAX_ATTEMPTS + 1):
         start = time.perf_counter()
@@ -99,7 +118,17 @@ def main() -> int:
     parser.add_argument("--provider", default=IDENTIFIER_PROVIDER, choices=PROVIDERS)
     parser.add_argument("--model", default=None, help="override the provider's default model")
     parser.add_argument("--sleep", type=float, default=4.0, help="seconds between images")
+    parser.add_argument(
+        "--degrade",
+        type=float,
+        default=None,
+        metavar="SCALE",
+        help="downscale images to this fraction (0-1] before identifying, "
+        "to test resolution robustness (e.g. 0.4)",
+    )
     args = parser.parse_args()
+    if args.degrade is not None and not 0 < args.degrade <= 1:
+        parser.error("--degrade must be in (0, 1]")
 
     labels_path = Path(args.labels).resolve()
     images_dir = labels_path.parent / "images"
@@ -109,7 +138,8 @@ def main() -> int:
     identifier = CountingIdentifier(inner)
     model_name = getattr(inner, "_model", "?")
 
-    print(f"== Eval: {args.provider} ({model_name}) — {len(labels)} images ==")
+    degrade_note = f", degraded to {args.degrade:g}x" if args.degrade is not None else ""
+    print(f"== Eval: {args.provider} ({model_name}) — {len(labels)} images{degrade_note} ==")
     records = []
     for i, row in enumerate(labels):
         image_path = images_dir / row["image"]
@@ -118,7 +148,7 @@ def main() -> int:
             records.append({**row, "outcome": "skip", "error": "file not found"})
             continue
 
-        payload, error, seconds = run_one(image_path, identifier)
+        payload, error, seconds = run_one(image_path, identifier, scale=args.degrade)
         predicted = payload.get("catalog_id") if payload else None
         expected = row["expected_id"]
 
@@ -169,12 +199,14 @@ def main() -> int:
 
     results_dir = labels_path.parent / "results"
     results_dir.mkdir(exist_ok=True)
-    out = results_dir / f"eval_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{args.provider}.json"
+    suffix = f"_deg{args.degrade:g}" if args.degrade is not None else ""
+    out = results_dir / f"eval_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{args.provider}{suffix}.json"
     out.write_text(
         json.dumps(
             {
                 "provider": args.provider,
                 "model": model_name,
+                "degrade": args.degrade,
                 "labels": str(labels_path),
                 "accuracy_over_completed": len(hits) / len(completed) if completed else None,
                 "completed": len(completed),

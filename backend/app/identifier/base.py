@@ -27,6 +27,10 @@ class VisionExtraction:
     stamps: str | None  # promo/anniversary stamps, e.g. "1st Edition", gold "25"
     description: str | None  # visual description to aid print disambiguation
     confidence: str  # "high" | "medium" | "low"
+    # Printed set abbreviation ("SVI", "MEW") — Scarlet & Violet era onward.
+    # Enables exact catalog lookup with no disambiguation. Only the OCR
+    # identifier fills this today; None otherwise.
+    set_code: str | None = None
 
 
 @dataclass

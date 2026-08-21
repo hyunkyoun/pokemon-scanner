@@ -1,12 +1,16 @@
-"""POST /api/scan — vision + catalog + price + cache + DB, tied together."""
+"""POST /api/scan and /api/scan_batch — identify + catalog + price +
+cache + DB, tied together."""
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import httpx
 from fastapi import APIRouter, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 
 from . import catalog, db
-from .config import IMAGES_DIR, MAX_VISUAL_CANDIDATES, PRICE_STALE_DAYS
+from .cardfinder import find_cards
+from .config import BATCH_CONCURRENCY, IMAGES_DIR, MAX_VISUAL_CANDIDATES, PRICE_STALE_DAYS
 from .identifier import (
     CandidateCard,
     CardIdentifier,
@@ -52,6 +56,8 @@ def remove_copy(card_id: int) -> dict:
 
 @router.post("/api/scan")
 async def scan(file: UploadFile) -> dict:
+    """One photo, one card. The blocking resolve work (vision API, catalog
+    HTTP, OCR) runs in a worker thread so the event loop stays free."""
     data = await file.read()
     if not data:
         raise HTTPException(400, "Empty upload.")
@@ -60,12 +66,56 @@ async def scan(file: UploadFile) -> dict:
 
     cached = db.cache_get(h)
     if cached is not None:
-        payload = _refresh_price_if_stale(h, cached)
+        payload = await run_in_threadpool(_refresh_price_if_stale, h, cached)
         return _record_scan(payload, data, mime, h, from_cache=True)
 
-    payload = resolve_image(data, mime)
+    payload = await run_in_threadpool(resolve_image, data, mime)
     db.cache_put(h, payload, price_fetched_at=db.utcnow_iso())
     return _record_scan(payload, data, mime, h, from_cache=False)
+
+
+@router.post("/api/scan_batch")
+async def scan_batch(file: UploadFile) -> dict:
+    """One photo, any number of laid-out cards: detect and crop each card,
+    resolve the crops concurrently, then persist sequentially (so two crops
+    of the same print become one row with quantity 2, never a race).
+
+    Response: {"detected": N, "cards": [row-or-error, ...]} in reading
+    order. A crop that fails (unreadable, no catalog match) contributes an
+    {"error", "status"} entry without failing the others."""
+    data = await file.read()
+    if not data:
+        raise HTTPException(400, "Empty upload.")
+    crops = await run_in_threadpool(find_cards, data)
+
+    sem = asyncio.Semaphore(BATCH_CONCURRENCY)
+
+    async def resolve_crop(crop: bytes) -> tuple[dict, str, str, bool]:
+        mime = sniff_mime(crop, fallback="image/jpeg")
+        h = image_hash(crop)
+        cached = db.cache_get(h)
+        async with sem:
+            if cached is not None:
+                payload = await run_in_threadpool(_refresh_price_if_stale, h, cached)
+                return payload, mime, h, True
+            payload = await run_in_threadpool(resolve_image, crop, mime)
+        db.cache_put(h, payload, price_fetched_at=db.utcnow_iso())
+        return payload, mime, h, False
+
+    results = await asyncio.gather(
+        *(resolve_crop(c) for c in crops), return_exceptions=True
+    )
+
+    cards: list[dict] = []
+    for crop, result in zip(crops, results):
+        if isinstance(result, HTTPException):
+            cards.append({"error": result.detail, "status": result.status_code})
+        elif isinstance(result, BaseException):
+            raise result  # a bug, not a per-card failure — surface it
+        else:
+            payload, mime, h, from_cache = result
+            cards.append(_record_scan(payload, crop, mime, h, from_cache=from_cache))
+    return {"detected": len(crops), "cards": cards}
 
 
 def resolve_image(data: bytes, mime: str, identifier: CardIdentifier | None = None) -> dict:
@@ -81,9 +131,16 @@ def resolve_image(data: bytes, mime: str, identifier: CardIdentifier | None = No
     except VisionError as e:
         raise HTTPException(502, str(e)) from e
 
+    _split_card_number(extraction)
+
+    # Deterministic fast path: a printed set code + collector number names
+    # exactly one catalog card — no search, no narrowing, no vision pick.
+    payload = _resolve_by_set_code(extraction)
+    if payload is not None:
+        return payload
+
     if not extraction.name:
         raise HTTPException(422, "Could not read a card name from this image. Try a clearer photo.")
-    _split_card_number(extraction)
 
     try:
         briefs = catalog.search_cards(extraction.name)
@@ -114,6 +171,36 @@ def resolve_image(data: bytes, mime: str, identifier: CardIdentifier | None = No
     return payload
 
 
+def _resolve_by_set_code(extraction) -> dict | None:
+    """Exact lookup from a printed set abbreviation ("SVI") + collector
+    number. Returns None (fall through to name search) when the code or
+    number doesn't resolve, or when the resolved card's name contradicts
+    the name that was read — a guard against a misread set code."""
+    if not (extraction.set_code and extraction.card_number):
+        return None
+    try:
+        set_id = catalog.set_id_for_abbreviation(extraction.set_code)
+        if set_id is None:
+            return None
+        detail = catalog.card_by_set_number(set_id, extraction.card_number)
+    except catalog.CatalogError:
+        return None  # catalog hiccup: the normal path retries the network anyway
+    if detail is None:
+        return None
+    if extraction.name and not _names_agree(extraction.name, detail.get("name") or ""):
+        return None
+    payload = catalog.card_fields(detail)
+    payload["confidence"] = "high"
+    return payload
+
+
+def _names_agree(read: str, catalog_name: str) -> bool:
+    from difflib import SequenceMatcher
+
+    ratio = SequenceMatcher(None, read.casefold(), catalog_name.casefold()).ratio()
+    return ratio >= 0.6
+
+
 def _mentions_anniversary_stamp(extraction) -> bool:
     """True for Classic-Collection-style commemorative stamps. Checks the
     structured stamps field AND the free-text description — the model
@@ -140,7 +227,7 @@ def _choose_print(narrowed, extraction, data, mime, identifier) -> tuple[str, st
     # and exactly one candidate is a stamped reissue, that's the match. The
     # vision pick can't settle this (reissues often have no reference image
     # and otherwise look identical to the original).
-    stamped = [b for b in shortlist if catalog.is_reprint_numbered(b["localId"])]
+    stamped = [b for b in shortlist if catalog.is_stamped_reissue(b)]
     if _mentions_anniversary_stamp(extraction) and len(stamped) == 1:
         return stamped[0]["id"], "medium"
     candidates = [_to_candidate(b) for b in shortlist]
@@ -183,7 +270,7 @@ def _to_candidate(brief: dict) -> CandidateCard:
             pass  # candidate stays usable, just without a reference image
     set_name = catalog.set_info_of(brief).get("name") or catalog.set_id_of(brief)
     note = None
-    if catalog.is_reprint_numbered(brief.get("localId") or ""):
+    if catalog.is_stamped_reissue(brief):
         note = (
             f"This is a stamped reissue included in '{set_name}': it looks identical "
             f"to the original card except it bears that set's commemorative stamp "

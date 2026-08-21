@@ -6,3 +6,5 @@ python-multipart
 httpx
 google-genai
 anthropic
+opencv-python-headless
+rapidocr-onnxruntime

@@ -20,8 +20,9 @@ CASES = [
     ("Pikachu", "5", "25", "cel25-5"),      # Celebrations (official count 25)
     # Base Set Charizard vs its Celebrations Classic Collection reprint: both
     # display 4/102, so narrowing must keep BOTH and let the vision pick
-    # decide by the anniversary stamp.
-    ("Charizard", "4", "102", {"base1-4", "cel25-4A"}),
+    # decide by the anniversary stamp. (TCGdex migrated the reprint from
+    # cel25-4A to its own set, cel25cc-CC002.)
+    ("Charizard", "4", "102", {"base1-4", "cel25cc-CC002"}),
     ("Mewtwo", "10", "102", "base1-10"),
     ("Pikachu", None, None, None),          # no number: ambiguity path
 ]
