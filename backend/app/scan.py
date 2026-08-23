@@ -38,6 +38,34 @@ def cards() -> list[dict]:
     return db.list_cards()
 
 
+@router.patch("/api/cards/{card_id}")
+def update_card(card_id: int, payload: dict) -> dict:
+    """Edit a row's user-facing fields (name, set, number, rarity,
+    quantity, confidence). Unknown keys are rejected so a UI bug can't
+    silently corrupt system-managed columns."""
+    unknown = set(payload) - set(db.EDITABLE_FIELDS)
+    if unknown:
+        raise HTTPException(422, f"Not editable: {', '.join(sorted(unknown))}")
+    if not payload:
+        raise HTTPException(422, "No fields to update.")
+    if "name" in payload and not (isinstance(payload["name"], str) and payload["name"].strip()):
+        raise HTTPException(422, "name must be a non-empty string.")
+    if "quantity" in payload:
+        if not isinstance(payload["quantity"], int) or payload["quantity"] < 1:
+            raise HTTPException(422, "quantity must be an integer >= 1.")
+    if "confidence" in payload and payload["confidence"] not in ("high", "medium", "low", None):
+        raise HTTPException(422, "confidence must be high, medium, or low.")
+    # Strip strings; blank optional fields become NULL (name is already
+    # validated non-empty above).
+    fields = {
+        k: ((v.strip() or None) if isinstance(v, str) else v) for k, v in payload.items()
+    }
+    try:
+        return db.update_card(card_id, fields)
+    except KeyError:
+        raise HTTPException(404, f"No card with id {card_id}.") from None
+
+
 @router.delete("/api/cards/{card_id}")
 def delete_card(card_id: int) -> dict:
     if not db.delete_card(card_id):

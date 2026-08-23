@@ -98,6 +98,25 @@ def insert_card(card: dict) -> int:
         return cur.lastrowid
 
 
+# Columns a user may change from the UI. Identity/provenance columns
+# (catalog_id, image_path, timestamps) stay system-managed.
+EDITABLE_FIELDS = ("name", "set_name", "card_number", "rarity", "quantity", "confidence")
+
+
+def update_card(row_id: int, fields: dict) -> dict:
+    """Update editable columns on one row and return it. Raises KeyError
+    for an unknown id. Caller validates values."""
+    assert fields and all(k in EDITABLE_FIELDS for k in fields)
+    with get_conn() as conn:
+        clause = ", ".join(f"{k} = ?" for k in fields)
+        cur = conn.execute(
+            f"UPDATE cards SET {clause} WHERE id = ?", (*fields.values(), row_id)
+        )
+        if cur.rowcount == 0:
+            raise KeyError(row_id)
+        return dict(conn.execute("SELECT * FROM cards WHERE id = ?", (row_id,)).fetchone())
+
+
 def delete_card(row_id: int) -> bool:
     with get_conn() as conn:
         cur = conn.execute("DELETE FROM cards WHERE id = ?", (row_id,))

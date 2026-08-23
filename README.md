@@ -121,14 +121,22 @@ as "check this one by eye against the thumbnail".
 
 Scanning another copy of a card you already own bumps that row's **Qty**
 instead of adding a duplicate row (cards are deduplicated by their exact
-catalog print id). The **−** button next to a Qty above 1 removes one copy;
-the **×** at the end of the row deletes the card entirely (with confirmation).
+catalog print id). The **✎** button on a row opens inline editing for any
+field (name, set, number, rarity, quantity, confidence — backed by
+`PATCH /api/cards/{id}`); the **×** deletes the card entirely (with
+confirmation).
 
 ## Scanning a spread of cards at once
 
-`POST /api/scan_batch` takes one photo containing any number of laid-out
-cards, finds each card with OpenCV (local, free), crops and deskews it, and
-resolves all crops concurrently:
+The **Scan a spread (many cards)** button in the web UI uploads one photo
+containing any number of laid-out cards and shows a per-card result list in
+reading order — matched-print thumbnails, prices, and amber "check against
+the image" flags on low-confidence rows. Unidentifiable cards show as error
+rows without failing the rest.
+
+The same thing is available directly: `POST /api/scan_batch` finds each
+card with OpenCV (local, free), crops and deskews it, and resolves all
+crops concurrently:
 
 ```
 curl -F "file=@spread.jpg" http://127.0.0.1:8000/api/scan_batch
